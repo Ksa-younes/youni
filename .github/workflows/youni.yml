@@ -3,9 +3,6 @@ name: Sync Loop
 on:
   workflow_dispatch:
 
-permissions:
-  contents: write
-
 jobs:
   build-and-sync:
     runs-on: ubuntu-latest
@@ -13,116 +10,37 @@ jobs:
       - name: Checkout Local Repo
         uses: actions/checkout@v4
 
-      - name: Clean Workspace
+      - name: Clean Current Directory
         run: |
           find . -maxdepth 1 ! -name '.' ! -name '..' ! -name '.git' ! -name '.github' -exec rm -rf {} +
 
       - name: Fetch Remote Files
         run: |
-          wget -m -p -k -nH --cut-dirs=0 --reject-regex='(analytics|collect|beacon|telemetry)' https://youni-studio.ai.studio
-          rm -f robots.txt sitemap.xml
+          wget -m -p -k -nH --cut-dirs=0 https://youni-studio.ai.studio
+          rm -f robots.txt
 
-      - name: Clean AI Studio Waste & Boilerplate
+      - name: Purge Tracking Elements
         run: |
-          find . -type f \( \
-            -name '*.map' \
-            -o -name '*.bak' \
-            -o -name '*.tmp' \
-            -o -name '*.log' \
-            -o -name '.DS_Store' \
-            -o -name 'Thumbs.db' \
-            -o -name 'metadata.json' \
-            -o -name 'ai-studio*' \
-          \) -delete
-          find . -type d -empty -delete
-
-      - name: Hard Source Audit (Trackers & Beacons)
-        run: |
-          echo "=== Scanning source for trackers, beacons & telemetry ==="
-          grep -rnE --exclude-dir={.git,.github} \
-            'googletagmanager|google-analytics|gtag|analytics\.js|fbevents|hotjar|mixpanel|segment|sentry|clarity|posthog|doubleclick|sendBeacon|\/collect\b|\/ingest\b' . || true
-
           if [ -f index.html ]; then
             sed -i '/googletagmanager\.com\/gtag\/js/d' index.html
             sed -i '/window\.dataLayer/,/<\/script>/d' index.html
             sed -i '/gtag(/d' index.html
-            sed -i '/plausible\|umami\|hotjar\|clarity\|segment/d' index.html
           fi
-
-          find . -type f \( -name '*.js' -o -name '*.css' \) -exec sed -i -E '/sourceMappingURL=|#__PURE__|@license/d' {} +
-
-      - name: Prune Unconnected Files
-        run: |
-          python3 - <<'PY'
-          import os, re
-          from pathlib import Path
-
-          root = Path(".")
-          skip_dirs = {".git", ".github"}
-          keep_files = {"index.html"}
-
-          text_blobs = []
-          for p in root.rglob("*"):
-              if any(part in skip_dirs for part in p.parts) or not p.is_file():
-                  continue
-              if p.suffix.lower() in {".html", ".htm", ".js", ".mjs", ".css", ".json", ".svg", ".webmanifest"}:
-                  try:
-                      text_blobs.append(p.read_text(encoding="utf-8", errors="ignore"))
-                  except Exception:
-                      pass
-
-          corpus = "\n".join(text_blobs)
-          removed = 0
-
-          for p in sorted(root.rglob("*")):
-              if any(part in skip_dirs for part in p.parts) or not p.is_file():
-                  continue
-              rel = p.as_posix().lstrip("./")
-              if rel in keep_files:
-                  continue
-              name = p.name
-              # Keep root entrypoints if referenced; drop orphan assets/files not mentioned anywhere
-              if rel not in corpus and name not in corpus:
-                  # Extra guard for hashed bundle chunks or unused media
-                  if re.search(r'\.(png|jpe?g|webp|gif|ico|woff2?|ttf|eot|mp4|webm|js|css|json|txt|xml)$', name, re.I):
-                      p.unlink()
-                      removed += 1
-
-          print(f"Pruned {removed} unconnected files.")
-          for d in sorted(root.rglob("*"), reverse=True):
-              if any(part in skip_dirs for part in d.parts):
-                  continue
-              if d.is_dir() and not any(d.iterdir()):
-                  d.rmdir()
-          PY
 
       - name: Strip Comments and Minify
         run: |
           if [ -d assets ]; then
             for f in assets/*.js; do
-              [ -f "$f" ] || continue
-              npx --yes terser "$f" --compress passes=2,drop_console=false --mangle -o "$f"
-            done
-            for f in assets/*.css; do
-              [ -f "$f" ] || continue
-              npx --yes csso "$f" -o "$f" || true
+              npx terser "$f" --compress --mangle -o "$f"
             done
           fi
           if [ -f index.html ]; then
-            npx --yes html-minifier@4.0.0 \
-              --collapse-whitespace \
-              --remove-comments \
-              --remove-redundant-attributes \
-              --remove-script-type-attributes \
-              --remove-style-link-type-attributes \
-              --minify-css true \
-              --minify-js true \
-              -o index.html index.html
+            npx html-minifier@4.0.0 --collapse-whitespace --remove-comments --remove-redundant-attributes --remove-script-type-attributes --remove-style-link-type-attributes --minify-css true --minify-js true -o index.html index.html
           fi
 
       - name: Push to Pipeline
         run: |
           git config --local user.email "github-actions[bot]@users.noreply.github.com"
           git config --local user.name "github-actions[bot]"
-          git add -A
-          git diff --quiet && git diff --staged --quiet || (git commit -m "chore: sync, audit, and prune assets" && git push)
+          git add .
+          git diff --quiet && git diff --staged --quiet || (git commit -m "chore: sync and optimize assets" && git push)
